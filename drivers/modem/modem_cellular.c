@@ -1334,6 +1334,12 @@ static void modem_cellular_carrier_on_event_handler(struct modem_cellular_data *
 		modem_cellular_enter_state(data, MODEM_CELLULAR_STATE_DORMANT);
 		break;
 
+	case MODEM_CELLULAR_EVENT_PPP_DEAD:
+		/* PPP_DEAD will not happen again, so redial from the dormant state */
+		modem_cellular_enter_state(data, MODEM_CELLULAR_STATE_DORMANT);
+		modem_cellular_update_timer(data, K_MSEC(config->reset_pulse_duration_ms));
+		break;
+
 	case MODEM_CELLULAR_EVENT_SUSPEND:
 		net_if_carrier_off(modem_ppp_get_iface(data->ppp));
 		modem_chat_release(&data->chat);

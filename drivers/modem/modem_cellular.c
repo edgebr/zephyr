@@ -1292,6 +1292,12 @@ static void modem_cellular_await_registered_event_handler(struct modem_cellular_
 		modem_cellular_enter_state(data, MODEM_CELLULAR_STATE_CARRIER_ON);
 		break;
 
+	case MODEM_CELLULAR_EVENT_PPP_DEAD:
+		/* PPP_DEAD will not happen again, so redial from the dormant state */
+		modem_cellular_enter_state(data, MODEM_CELLULAR_STATE_DORMANT);
+		modem_cellular_update_timer(data, K_MSEC(config->reset_pulse_duration_ms));
+		break;
+
 	case MODEM_CELLULAR_EVENT_SUSPEND:
 		modem_cellular_enter_state(data, MODEM_CELLULAR_STATE_INIT_POWER_OFF);
 		break;

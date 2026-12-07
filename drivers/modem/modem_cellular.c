@@ -2435,6 +2435,7 @@ MODEM_CHAT_SCRIPT_DEFINE(quectel_eg915u_dial_chat_script, quectel_eg915u_dial_ch
 			 dial_abort_matches, modem_cellular_chat_callback_handler, 50);
 
 MODEM_CHAT_SCRIPT_CMDS_DEFINE(quectel_eg915u_periodic_chat_script_cmds,
+			      MODEM_CHAT_SCRIPT_CMD_RESP("AT+CREG?", ok_match),
 			      MODEM_CHAT_SCRIPT_CMD_RESP("AT+CEREG?", ok_match),
 			      MODEM_CHAT_SCRIPT_CMD_RESP("AT+CSQ", csq_match));
 

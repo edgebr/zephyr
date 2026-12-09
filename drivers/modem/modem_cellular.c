@@ -141,6 +141,7 @@ struct modem_cellular_data {
 	uint8_t *chat_delimiter;
 	uint8_t *chat_filter;
 	uint8_t *chat_argv[32];
+	enum modem_chat_script_result chat_script_result;
 
 	/* Status */
 	enum cellular_registration_status registration_status_gsm;
@@ -434,6 +435,8 @@ static void modem_cellular_chat_callback_handler(struct modem_chat *chat,
 						 void *user_data)
 {
 	struct modem_cellular_data *data = (struct modem_cellular_data *)user_data;
+
+	data->chat_script_result = result;
 
 	if (result == MODEM_CHAT_SCRIPT_RESULT_SUCCESS) {
 		modem_cellular_delegate_event(data, MODEM_CELLULAR_EVENT_SCRIPT_SUCCESS);
@@ -1057,6 +1060,16 @@ static void modem_cellular_run_init_script_event_handler(struct modem_cellular_d
 		break;
 
 	case MODEM_CELLULAR_EVENT_SCRIPT_FAILED:
+		/*
+		 * An aborted script means the modem answered with an error, so it is powered on.
+		 * Pulsing the power key would toggle it off, so reset it instead.
+		 */
+		if (data->chat_script_result == MODEM_CHAT_SCRIPT_RESULT_ABORT &&
+		    modem_cellular_gpio_is_enabled(&config->reset_gpio)) {
+			modem_cellular_enter_state(data, MODEM_CELLULAR_STATE_RESET_PULSE);
+			break;
+		}
+
 		if (modem_cellular_gpio_is_enabled(&config->power_gpio)) {
 			modem_cellular_enter_state(data, MODEM_CELLULAR_STATE_POWER_ON_PULSE);
 			break;

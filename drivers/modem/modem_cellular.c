@@ -1262,10 +1262,29 @@ static void modem_cellular_run_dial_script_event_handler(struct modem_cellular_d
 		modem_chat_run_script_async(&data->chat, config->dial_chat_script);
 		break;
 	case MODEM_CELLULAR_EVENT_SCRIPT_FAILED:
+		/*
+		 * A timeout means the modem did not answer on DLCI1, which happens when it is
+		 * still in data mode after a dial without a SIM. Redialing on the same channel
+		 * never succeeds, so close the bus and reset the modem.
+		 */
+		if (data->chat_script_result == MODEM_CHAT_SCRIPT_RESULT_TIMEOUT &&
+		    modem_cellular_gpio_is_enabled(&config->reset_gpio)) {
+			modem_cellular_notify_user_pipes_disconnected(data);
+			modem_chat_release(&data->chat);
+			modem_cmux_release(&data->cmux);
+			data->cmd_pipe = NULL;
+			modem_pipe_attach(data->uart_pipe, modem_cellular_bus_pipe_handler, data);
+			modem_pipe_close_async(data->uart_pipe);
+			break;
+		}
+
 		modem_cellular_start_timer(data, MODEM_CELLULAR_PERIODIC_SCRIPT_TIMEOUT);
 		break;
 	case MODEM_CELLULAR_EVENT_SCRIPT_SUCCESS:
 		modem_cellular_enter_state(data, MODEM_CELLULAR_STATE_AWAIT_REGISTERED);
+		break;
+	case MODEM_CELLULAR_EVENT_BUS_CLOSED:
+		modem_cellular_enter_state(data, MODEM_CELLULAR_STATE_RESET_PULSE);
 		break;
 
 	case MODEM_CELLULAR_EVENT_SUSPEND:

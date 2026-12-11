@@ -558,6 +558,13 @@ static bool modem_cellular_is_registered(struct modem_cellular_data *data)
 	       (data->registration_status_lte == CELLULAR_REGISTRATION_REGISTERED_ROAMING);
 }
 
+static void modem_cellular_clear_registration(struct modem_cellular_data *data)
+{
+	data->registration_status_gsm = CELLULAR_REGISTRATION_NOT_REGISTERED;
+	data->registration_status_gprs = CELLULAR_REGISTRATION_NOT_REGISTERED;
+	data->registration_status_lte = CELLULAR_REGISTRATION_NOT_REGISTERED;
+}
+
 static void modem_cellular_chat_on_cxreg(struct modem_chat *chat, char **argv, uint16_t argc,
 					 void *user_data)
 {
@@ -773,6 +780,7 @@ static int modem_cellular_on_idle_state_enter(struct modem_cellular_data *data)
 	modem_ppp_release(data->ppp);
 	modem_cmux_release(&data->cmux);
 	modem_pipe_close_async(data->uart_pipe);
+	modem_cellular_clear_registration(data);
 	k_sem_give(&data->suspended_sem);
 	return 0;
 }
@@ -1380,6 +1388,8 @@ static int modem_cellular_on_carrier_on_state_leave(struct modem_cellular_data *
 
 static int modem_cellular_on_dormant_state_enter(struct modem_cellular_data *data)
 {
+	modem_cellular_clear_registration(data);
+
 	net_if_dormant_on(modem_ppp_get_iface(data->ppp));
 
 	/* PPP is not guaranteed to report the link dead, so do not wait on it forever */

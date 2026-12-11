@@ -141,6 +141,7 @@ struct modem_cellular_data {
 	uint8_t *chat_delimiter;
 	uint8_t *chat_filter;
 	uint8_t *chat_argv[32];
+	enum modem_chat_script_result chat_script_result;
 
 	/* Status */
 	enum cellular_registration_status registration_status_gsm;
@@ -435,6 +436,8 @@ static void modem_cellular_chat_callback_handler(struct modem_chat *chat,
 {
 	struct modem_cellular_data *data = (struct modem_cellular_data *)user_data;
 
+	data->chat_script_result = result;
+
 	if (result == MODEM_CHAT_SCRIPT_RESULT_SUCCESS) {
 		modem_cellular_delegate_event(data, MODEM_CELLULAR_EVENT_SCRIPT_SUCCESS);
 	} else {
@@ -610,7 +613,8 @@ MODEM_CHAT_MATCHES_DEFINE(unsol_matches,
 			  MODEM_CHAT_MATCH("+CEREG: ", ",", modem_cellular_chat_on_cxreg),
 			  MODEM_CHAT_MATCH("+CGREG: ", ",", modem_cellular_chat_on_cxreg));
 
-MODEM_CHAT_MATCHES_DEFINE(abort_matches, MODEM_CHAT_MATCH("ERROR", "", NULL));
+MODEM_CHAT_MATCHES_DEFINE(abort_matches, MODEM_CHAT_MATCH("ERROR", "", NULL),
+			  MODEM_CHAT_MATCH("+CME ERROR", "", NULL));
 
 MODEM_CHAT_MATCHES_DEFINE(dial_abort_matches, MODEM_CHAT_MATCH("ERROR", "", NULL),
 			  MODEM_CHAT_MATCH("BUSY", "", NULL),
@@ -688,6 +692,11 @@ static void modem_cellular_log_event(enum modem_cellular_event evt)
 static void modem_cellular_start_timer(struct modem_cellular_data *data, k_timeout_t timeout)
 {
 	k_work_schedule(&data->timeout_work, timeout);
+}
+
+static void modem_cellular_update_timer(struct modem_cellular_data *data, k_timeout_t timeout)
+{
+	k_work_reschedule(&data->timeout_work, timeout);
 }
 
 static void modem_cellular_stop_timer(struct modem_cellular_data *data)
@@ -1051,6 +1060,16 @@ static void modem_cellular_run_init_script_event_handler(struct modem_cellular_d
 		break;
 
 	case MODEM_CELLULAR_EVENT_SCRIPT_FAILED:
+		/*
+		 * An aborted script means the modem answered with an error, so it is powered on.
+		 * Pulsing the power key would toggle it off, so reset it instead.
+		 */
+		if (data->chat_script_result == MODEM_CHAT_SCRIPT_RESULT_ABORT &&
+		    modem_cellular_gpio_is_enabled(&config->reset_gpio)) {
+			modem_cellular_enter_state(data, MODEM_CELLULAR_STATE_RESET_PULSE);
+			break;
+		}
+
 		if (modem_cellular_gpio_is_enabled(&config->power_gpio)) {
 			modem_cellular_enter_state(data, MODEM_CELLULAR_STATE_POWER_ON_PULSE);
 			break;
@@ -1286,6 +1305,12 @@ static void modem_cellular_await_registered_event_handler(struct modem_cellular_
 		modem_cellular_enter_state(data, MODEM_CELLULAR_STATE_CARRIER_ON);
 		break;
 
+	case MODEM_CELLULAR_EVENT_PPP_DEAD:
+		/* PPP_DEAD will not happen again, so redial from the dormant state */
+		modem_cellular_enter_state(data, MODEM_CELLULAR_STATE_DORMANT);
+		modem_cellular_update_timer(data, K_MSEC(config->reset_pulse_duration_ms));
+		break;
+
 	case MODEM_CELLULAR_EVENT_SUSPEND:
 		modem_cellular_enter_state(data, MODEM_CELLULAR_STATE_INIT_POWER_OFF);
 		break;
@@ -1328,6 +1353,12 @@ static void modem_cellular_carrier_on_event_handler(struct modem_cellular_data *
 		modem_cellular_enter_state(data, MODEM_CELLULAR_STATE_DORMANT);
 		break;
 
+	case MODEM_CELLULAR_EVENT_PPP_DEAD:
+		/* PPP_DEAD will not happen again, so redial from the dormant state */
+		modem_cellular_enter_state(data, MODEM_CELLULAR_STATE_DORMANT);
+		modem_cellular_update_timer(data, K_MSEC(config->reset_pulse_duration_ms));
+		break;
+
 	case MODEM_CELLULAR_EVENT_SUSPEND:
 		net_if_carrier_off(modem_ppp_get_iface(data->ppp));
 		modem_chat_release(&data->chat);
@@ -1351,15 +1382,29 @@ static int modem_cellular_on_dormant_state_enter(struct modem_cellular_data *dat
 {
 	net_if_dormant_on(modem_ppp_get_iface(data->ppp));
 
+	/* PPP is not guaranteed to report the link dead, so do not wait on it forever */
+	modem_cellular_start_timer(data, MODEM_CELLULAR_PERIODIC_SCRIPT_TIMEOUT);
 	return 0;
 }
 
 static void modem_cellular_dormant_event_handler(struct modem_cellular_data *data,
 						 enum modem_cellular_event evt)
 {
+	const struct modem_cellular_config *config =
+		(const struct modem_cellular_config *)data->dev->config;
+
 	switch (evt) {
 	case MODEM_CELLULAR_EVENT_PPP_DEAD:
+		/* Wait for the channel to return to AT mode after PPP termination */
+		modem_cellular_update_timer(data, K_MSEC(config->reset_pulse_duration_ms));
+		break;
+
+	case MODEM_CELLULAR_EVENT_TIMEOUT:
 		modem_cellular_enter_state(data, MODEM_CELLULAR_STATE_RUN_DIAL_SCRIPT);
+		break;
+
+	case MODEM_CELLULAR_EVENT_SUSPEND:
+		modem_cellular_enter_state(data, MODEM_CELLULAR_STATE_INIT_POWER_OFF);
 		break;
 
 	default:
@@ -1369,6 +1414,7 @@ static void modem_cellular_dormant_event_handler(struct modem_cellular_data *dat
 
 static int modem_cellular_on_dormant_state_leave(struct modem_cellular_data *data)
 {
+	modem_cellular_stop_timer(data);
 	net_if_carrier_off(modem_ppp_get_iface(data->ppp));
 	modem_chat_release(&data->chat);
 	modem_ppp_release(data->ppp);
@@ -2434,6 +2480,7 @@ MODEM_CHAT_SCRIPT_DEFINE(quectel_eg915u_dial_chat_script, quectel_eg915u_dial_ch
 			 dial_abort_matches, modem_cellular_chat_callback_handler, 50);
 
 MODEM_CHAT_SCRIPT_CMDS_DEFINE(quectel_eg915u_periodic_chat_script_cmds,
+			      MODEM_CHAT_SCRIPT_CMD_RESP("AT+CREG?", ok_match),
 			      MODEM_CHAT_SCRIPT_CMD_RESP("AT+CEREG?", ok_match),
 			      MODEM_CHAT_SCRIPT_CMD_RESP("AT+CSQ", csq_match));
 
